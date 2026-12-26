@@ -20,6 +20,44 @@ def test_valid_token_returns_user(jwks_client, make_token):
     assert user.email == "op@example.com"
 
 
+def test_es256_token_on_ec_key(ec_jwks_client, ec_keys):
+    verifier = JwksVerifier(ROOT, JWKS, fetcher=ec_jwks_client)
+    now = int(time.time())
+    token = ec_keys.sign({
+        "iss": f"{ROOT}/auth/v1", "sub": "ec-sub", "email": "ec@example.com",
+        "aud": "authenticated", "iat": now, "exp": now + 3600,
+    })
+    user = verifier.verify(token)
+    assert user.sub == "ec-sub"
+    assert user.email == "ec@example.com"
+
+
+def test_rs256_still_accepted_on_mixed_keys(mixed_jwks_client, make_token, ec_keys):
+    verifier = JwksVerifier(ROOT, JWKS, fetcher=mixed_jwks_client)
+    assert verifier.verify(make_token()).sub
+    now = int(time.time())
+    ec_token = ec_keys.sign({
+        "iss": f"{ROOT}/auth/v1", "sub": "ec-sub", "aud": "authenticated",
+        "iat": now, "exp": now + 60,
+    })
+    assert verifier.verify(ec_token).sub == "ec-sub"
+
+
+def test_alg_mismatch_for_kid_rejected(ec_jwks_client, test_keys, ec_keys):
+    # Token signed RS256 but claiming the EC key's kid: that kid only allows
+    # ES256, so verification must fail.
+    now = int(time.time())
+    forged = test_keys.sign(
+        {"iss": f"{ROOT}/auth/v1", "sub": "x", "aud": "authenticated",
+         "iat": now, "exp": now + 60},
+        kid="ec-key-1",
+    )
+    verifier = JwksVerifier(ROOT, JWKS, fetcher=ec_jwks_client)
+    with pytest.raises(jwt.InvalidTokenError, match="alg value is not allowed"):
+        verifier.verify(forged)
+    _ = ec_keys  # fixture parity
+
+
 def test_wrong_issuer_rejected(jwks_client, test_keys):
     verifier = JwksVerifier(ROOT, JWKS, fetcher=jwks_client)
     now = int(time.time())

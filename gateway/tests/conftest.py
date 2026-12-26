@@ -13,7 +13,7 @@ import httpx
 import jwt
 import pytest
 from cryptography.hazmat.primitives import serialization
-from cryptography.hazmat.primitives.asymmetric import rsa
+from cryptography.hazmat.primitives.asymmetric import ec, rsa
 
 
 class TestKeys:
@@ -55,10 +55,59 @@ def test_keys() -> TestKeys:
     return TestKeys()
 
 
+class EcTestKeys:
+    """An EC (P-256) keypair — Supabase projects issue ES256 tokens on EC keys."""
+
+    def __init__(self) -> None:
+        self.key = ec.generate_private_key(ec.SECP256R1())
+        numbers = self.key.public_key().public_numbers()
+        self.jwk = {
+            "kty": "EC",
+            "crv": "P-256",
+            "use": "sig",
+            "alg": "ES256",
+            "kid": "ec-key-1",
+            "x": _b64u(numbers.x),
+            "y": _b64u(numbers.y),
+        }
+        self.private_pem = self.key.private_bytes(
+            serialization.Encoding.PEM,
+            serialization.PrivateFormat.PKCS8,
+            serialization.NoEncryption(),
+        )
+
+    def sign(self, claims: dict, kid: str = "ec-key-1") -> str:
+        return jwt.encode(
+            claims,
+            self.private_pem,
+            algorithm="ES256",
+            headers={"kid": kid},
+        )
+
+
+@pytest.fixture()
+def ec_keys() -> EcTestKeys:
+    return EcTestKeys()
+
+
 @pytest.fixture()
 def jwks_client(test_keys: TestKeys) -> httpx.Client:
     """An httpx client whose /auth/v1/.well-known/jwks.json answers from memory."""
-    jwks_doc = {"keys": [test_keys.jwk]}
+    return _make_jwks_client([test_keys.jwk])
+
+
+@pytest.fixture()
+def ec_jwks_client(ec_keys: EcTestKeys) -> httpx.Client:
+    return _make_jwks_client([ec_keys.jwk])
+
+
+@pytest.fixture()
+def mixed_jwks_client(test_keys: TestKeys, ec_keys: EcTestKeys) -> httpx.Client:
+    return _make_jwks_client([test_keys.jwk, ec_keys.jwk])
+
+
+def _make_jwks_client(keys: list[dict]) -> httpx.Client:
+    jwks_doc = {"keys": keys}
 
     def handler(request: httpx.Request) -> httpx.Response:
         if request.url.path.endswith("/.well-known/jwks.json"):

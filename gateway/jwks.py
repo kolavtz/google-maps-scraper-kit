@@ -1,7 +1,9 @@
 """Supabase Auth token verification: fetch the JWKS once, verify access tokens.
 
-Supabase (GoTrue) signs access tokens with RS256, `alg` restricted to RSA keys
-from the project's JWKS endpoint. We never see the private key.
+Supabase (GoTrue) signs access tokens with an asymmetric key served from the
+project's JWKS endpoint — RS256 on RSA keys, ES256 on EC keys depending on the
+project's key type. The allowed `alg` is derived from the key itself (below);
+we never see the private key.
 """
 
 from __future__ import annotations
@@ -49,6 +51,7 @@ class JwksVerifier:
         self._jwks_url = jwks_url.rstrip("/")
         self._client = fetcher or httpx.Client(timeout=10)
         self._keys: dict[str, jwt.PyJWK] = {}
+        self._key_types: dict[str, str] = {}
         self._fetched_at = 0.0
         self._lock = threading.Lock()
 
@@ -64,7 +67,29 @@ class JwksVerifier:
             self._keys = {
                 key["kid"]: jwt.PyJWK(key) for key in doc.get("keys", [])
             }
+            self._key_types = {
+                key["kid"]: key.get("kty", "") for key in doc.get("keys", [])
+            }
             self._fetched_at = time.monotonic()
+
+    @staticmethod
+    def _algorithms(jwk: jwt.PyJWK, kty: str) -> list[str]:
+        """Allowed algs for a JWKS key, derived from its type.
+
+        Supabase issues RS256 on RSA keys and ES256 on EC (P-256) keys; the
+        algorithm must match the key or PyJWT rejects it ("specified alg value
+        is not allowed"), so we never hardcode a single alg.
+        """
+        if kty == "EC":
+            curve = jwk.key.curve.name
+            return {
+                "secp256r1": ["ES256"],
+                "secp384r1": ["ES384"],
+                "secp521r1": ["ES512"],
+            }.get(curve, [])
+        if kty == "OKP":
+            return ["EdDSA"]
+        return ["RS256"]
 
     def verify(self, token: str, expected_aud: str = "authenticated") -> VerifiedUser:
         """Verify signature, issuer, expiry, and audience.
@@ -82,10 +107,14 @@ class JwksVerifier:
             self._ensure_keys(force_refresh=True)
         if kid not in self._keys:
             raise jwt.InvalidTokenError(f"unknown key id {kid!r}")
+        jwk = self._keys[kid]
+        algs = self._algorithms(jwk, self._key_types.get(kid, ""))
+        if not algs:
+            raise jwt.InvalidTokenError(f"unsupported key for kid {kid!r}")
         claims = jwt.decode(
             token,
-            self._keys[kid].key,
-            algorithms=["RS256"],
+            jwk.key,
+            algorithms=algs,
             audience=expected_aud,
             issuer=self._issuer,
             options={"require": ["exp", "iat"]},
