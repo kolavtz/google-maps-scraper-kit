@@ -31,6 +31,13 @@ def test_healthz_open(client):
     assert client.get("/healthz").json() == {"status": "ok"}
 
 
+def test_head_health_checks(client):
+    # Render's default port probe sends HEAD /; health checks use /healthz.
+    # A 405 makes Render mark the service unhealthy and restart it in a loop.
+    assert client.request("HEAD", "/").status_code == 200
+    assert client.request("HEAD", "/healthz").status_code == 200
+
+
 def test_whoami_requires_bearer(client):
     response = client.get("/api/whoami")
     assert response.status_code == 401

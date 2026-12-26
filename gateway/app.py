@@ -69,7 +69,10 @@ def create_app(config: Config | None = None) -> FastAPI:
         except Exception as exc:  # JWKS fetch failed, misconfig
             raise HTTPException(status_code=502, detail=f"auth backend unreachable: {exc}") from exc
 
-    @app.get("/", response_class=HTMLResponse)
+    # Render's default health check is a HEAD request (HEAD / on the public
+    # port); a 405 makes Render restart the container in a loop, so the
+    # routes below accept HEAD as well as GET.
+    @app.api_route("/", methods=["GET", "HEAD"], response_class=HTMLResponse)
     def login_page() -> str:
         return _page("index.html", cfg)
 
@@ -100,7 +103,7 @@ def create_app(config: Config | None = None) -> FastAPI:
         user = current_user(authorization)
         return {"user_id": user.sub, "email": user.email}
 
-    @app.get("/healthz")
+    @app.api_route("/healthz", methods=["GET", "HEAD"])
     def healthz() -> dict[str, str]:
         return {"status": "ok"}
 
