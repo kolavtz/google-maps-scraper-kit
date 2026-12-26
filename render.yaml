@@ -1,0 +1,22 @@
+# Render Blueprint: one web service running the engine + Supabase-auth gateway.
+# Deploy: `render launch` (or paste this into Render Dashboard -> Blueprints).
+# Secrets are left value-less on purpose: Render prompts for them at deploy time.
+services:
+  - type: web
+    name: gmskit
+    runtime: docker
+    dockerContext: .
+    dockerfilePath: Dockerfile.render
+    plan: free
+    # The gateway's /healthz answers 200 without auth
+    healthCheckPath: /healthz
+    envVars:
+      # Engine stays on loopback:8080 (Dockerfile.render); PORT is set by Render.
+      - key: SCRAPER_PORT
+        value: "8080"
+      # Supabase Auth (required). Value-less keys are prompted at deploy time.
+      - key: SUPABASE_URL
+      - key: SUPABASE_PUBLISHABLE_KEY
+      - key: SUPABASE_JWKS_URL
+      # Optional extras
+      - key: GATEWAY_ENGINE_API_KEY
