@@ -1,0 +1,159 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sign in — Google Maps Scraper</title>
+<style>
+  :root { color-scheme: light dark; }
+  body { font-family: system-ui, sans-serif; display: flex; align-items: center;
+         justify-content: center; min-height: 100vh; margin: 0; background: #0f172a; }
+  .card { background: #1e293b; color: #e2e8f0; padding: 2rem; border-radius: 12px;
+          width: 22rem; box-shadow: 0 10px 30px rgb(0 0 0 / .4); }
+  h1 { font-size: 1.1rem; margin: 0 0 .25rem; }
+  .sub { color: #94a3b8; font-size: .85rem; margin: 0 0 1.25rem; }
+  label { display: block; font-size: .8rem; color: #94a3b8; margin: .9rem 0 .25rem; }
+  input { width: 100%; box-sizing: border-box; padding: .55rem .7rem; border-radius: 8px;
+          border: 1px solid #334155; background: #0f172a; color: #e2e8f0; }
+  button { margin-top: 1.1rem; width: 100%; padding: .6rem; border: 0; border-radius: 8px;
+           background: #38bdf8; color: #0f172a; font-weight: 600; cursor: pointer; }
+  button:disabled { opacity: .5; cursor: wait; }
+  #status { margin-top: 1rem; font-size: .85rem; min-height: 1.2em; }
+  .ok { color: #4ade80; } .err { color: #f87171; }
+  a { color: #38bdf8; font-size: .85rem; }
+</style>
+</head>
+<body>
+<div class="card">
+  <h1>Google Maps Scraper</h1>
+  <p class="sub">Operator sign-in (Supabase)</p>
+
+  <form id="login">
+    <label for="email">Email</label>
+    <input id="email" type="email" autocomplete="email" required>
+    <label for="password">Password</label>
+    <input id="password" type="password" autocomplete="current-password" required>
+    <button id="go" type="submit">Sign in</button>
+    <div style="text-align:center"><a id="forgot" href="/forgot-password">Forgot password?</a></div>
+  </form>
+
+  <form id="newpass" hidden>
+    <label for="newpass1">New password</label>
+    <input id="newpass1" type="password" autocomplete="new-password" required minlength="8">
+    <label for="newpass2">Confirm new password</label>
+    <input id="newpass2" type="password" autocomplete="new-password" required>
+    <button id="go2" type="submit">Set new password</button>
+  </form>
+
+  <div id="status"></div>
+</div>
+
+<script type="module">
+// The publishable key and project URL are public values, safe to embed.
+// persistSession: false keeps the Supabase access token in memory only.
+const { createClient } = await import("https://esm.sh/@supabase/supabase-js@2");
+const supabase = createClient("__SUPABASE_URL__", "__PUBLISHABLE_KEY__", {
+  auth: { persistSession: false },
+});
+
+const status = document.getElementById("status");
+const go = document.getElementById("go");
+
+async function showSession(session) {
+  const user = session.user;
+  const response = await fetch("/api/whoami", {
+    headers: { Authorization: `Bearer ${session.access_token}` },
+  });
+  if (!response.ok) {
+    status.className = "err";
+    status.textContent = `Signed in, but the gateway rejected the token (${response.status}). Contact an operator.`;
+    return;
+  }
+  document.getElementById("login").style.display = "none";
+  status.className = "ok";
+  status.innerHTML = `Signed in as <b>${user.email}</b>. The dashboard will appear here once API proxying is enabled.`;
+  const out = document.createElement("button");
+  out.textContent = "Sign out";
+  out.style.background = "#334155";
+  out.style.color = "#e2e8f0";
+  out.style.marginTop = "0.75rem";
+  out.addEventListener("click", async () => {
+    await supabase.auth.signOut();
+    location.replace("/");
+  });
+  status.appendChild(out);
+}
+
+// --- Recovery / confirmation links (from Supabase emails) -------------------
+// The link lands on /?type=…&token=… . recoverSession() exchanges the token;
+// the token never reaches the gateway — Supabase owns it.
+const params = new URLSearchParams(location.search);
+const linkType = params.get("type");
+if (linkType) {
+  const go2 = document.getElementById("go2");
+  const { data, error } = await supabase.auth.recoverSession();
+  location.replace("/"); // clear the token from the URL before acting on it
+  if (error || !data.session) {
+    status.className = "err";
+    status.textContent = "That link is invalid or has expired. Try again or reset your password.";
+  } else if (linkType === "new_email_token") {
+    status.className = "ok";
+    status.textContent = "Email confirmed — sign in below.";
+  } else {
+    // signup / recovery_token: collect the new password, then apply it.
+    document.getElementById("login").style.display = "none";
+    document.getElementById("newpass").hidden = false;
+    status.textContent = "Set a new password to finish.";
+    document.getElementById("newpass").addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const p1 = document.getElementById("newpass1").value;
+      const p2 = document.getElementById("newpass2").value;
+      if (p1 !== p2) {
+        status.className = "err";
+        status.textContent = "Passwords do not match.";
+        return;
+      }
+      go2.disabled = true;
+      const { error: err2 } = await supabase.auth.updateUser({ password: p1 });
+      go2.disabled = false;
+      if (err2) {
+        status.className = "err";
+        status.textContent = err2.message;
+      } else {
+        document.getElementById("newpass").style.display = "none";
+        document.getElementById("login").style.display = "";
+        status.className = "ok";
+        status.textContent = "Password set — sign in with it below.";
+      }
+    });
+    return; // the sign-in form below does not apply
+  }
+}
+
+// --- Sign-in ----------------------------------------------------------------
+// If a session is already present in this tab, skip the form.
+const initial = await supabase.auth.getSession();
+if (initial.data.session) {
+  await showSession(initial.data.session);
+}
+
+document.getElementById("login").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  go.disabled = true;
+  status.textContent = "Signing in…";
+  const { data, error } = await supabase.auth.signInWithPassword({
+    email: document.getElementById("email").value.trim(),
+    password: document.getElementById("password").value,
+  });
+  go.disabled = false;
+  if (error) {
+    status.className = "err";
+    status.textContent = error.message;
+  } else {
+    status.className = "";
+    await showSession(data.session);
+  }
+});
+</script>
+</body>
+</html>

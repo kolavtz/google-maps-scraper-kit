@@ -44,6 +44,7 @@ class Config:
     secret_key: str | None
     postgres_password: str | None
     engine_base_url: str = "http://127.0.0.1:8080"
+    engine_api_key: str | None = None
 
     def __post_init__(self) -> None:
         # Validation only: `load()` normalizes (rstrip) before constructing.
@@ -68,4 +69,5 @@ class Config:
             postgres_password=env.get("SUPABASE_POSTGRES_PASSWORD") or None,
             engine_base_url=env.get("GATEWAY_ENGINE_URL")
             or f"http://127.0.0.1:{env.get('SCRAPER_PORT') or '8080'}",
+            engine_api_key=env.get("GATEWAY_ENGINE_API_KEY") or None,
         )
