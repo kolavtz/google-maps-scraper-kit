@@ -472,6 +472,10 @@ function api(method, path, body) {{
     return r;
   }});
 }}
+async function jsonOr(r) {{  // the web app's proxy can answer with an HTML error page; do not let that stop the UI
+  const t = await r.text();
+  try {{ return JSON.parse(t); }} catch (e) {{ return {{notJson: true}}; }}
+}}
 function say(t, kind) {{ $('msg').textContent = t; $('msg').className = kind || ''; }}
 function cell(tr, text, cls) {{ const td = document.createElement('td'); td.textContent = text; if (cls) td.className = cls; tr.appendChild(td); return td; }}
 function button(td, label, fn) {{ const b = document.createElement('button'); b.type = 'button'; b.textContent = label; b.addEventListener('click', fn); td.appendChild(b); }}
@@ -502,7 +506,9 @@ async function remove(j) {{
 }}
 async function load() {{
   try {{
-    const list = await (await api('GET', '/api/v1/jobs')).json() || [];
+    const raw = await jsonOr(await api('GET', '/api/v1/jobs'));
+    if (raw && raw.notJson) {{ say('The web app just restarted; the list refreshes by itself.', 'bad'); return; }}
+    const list = raw || [];
     const tb = $('jobs'); tb.replaceChildren();
     for (const j of list) {{
       const tr = document.createElement('tr');
@@ -596,7 +602,7 @@ combo($('where'), $('where-opts'), (q, show) => {{  // the biggest cities that s
   timer = setTimeout(async () => {{
     try {{
       const r = await api('GET', '/api/v1/cities?q=' + encodeURIComponent(q)); if (!r.ok) return;
-      const found = await r.json();
+      const found = await jsonOr(r); if (found.notJson) return;
       if (q === $('where').value.trim() && document.activeElement === $('where')) show(found);  // else a newer lookup is coming
     }} catch (e) {{ say(e.message, 'bad'); }}
   }}, 120);
@@ -619,7 +625,8 @@ $('f').addEventListener('submit', async ev => {{
         email: $('email').checked, socials: $('socials').checked, browser_sites: $('browser-sites').checked, verify_emails: $('verify').checked,
         reviews_max: +$('reviews').value || 0}};
       if (proxies.length) body.proxies = proxies;
-      const r = await api('POST', '/api/v1/jobs', body), d = await r.json();
+      const r = await api('POST', '/api/v1/jobs', body), d = await jsonOr(r);
+      if (d && d.notJson) return say('The web app just restarted, so the job did not start. Try again.', 'bad');
       if (!r.ok) return say('Not started' + (started ? ' after ' + started + ' job(s)' : '') + ': ' + d.message, 'bad');
       started++;
     }}
