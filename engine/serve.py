@@ -10,12 +10,14 @@ values), so scripts/scrape.py, the skill and the slash commands work unchanged; 
 and Progress, resume after a restart, and download as CSV or JSON. It listens on
 127.0.0.1 (and ::1) only, or on 0.0.0.0 inside the Docker image, where Docker publishes the port on
 the host's 127.0.0.1 only. Either way it refuses a foreign Host (DNS rebinding, 421) or Origin (cross-site
-posts, 403); with SCRAPER_API_KEY set it also wants that X-API-Key (401). No telemetry: it talks to
+posts, 403); with SCRAPER_API_KEY set it also wants that X-API-Key (401); with SCRAPER_PASSWORD set it
+wants that password on every request (401, with a browser prompt; the header X-Scraper-Pass or Basic
+auth carry it). No telemetry: it talks to
 Google Maps, for email or socials jobs to the businesses' own websites, and for verify_emails jobs
 to Google's public DNS (dns.google), nothing else.
 Standard library only.
 """
-import argparse, csv, gzip, hmac, html, io, json, os, re, secrets, signal, socket, socketserver, sqlite3, sys, threading, unicodedata, zlib
+import argparse, base64, csv, gzip, hmac, html, io, json, os, re, secrets, signal, socket, socketserver, sqlite3, sys, threading, unicodedata, zlib
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -66,7 +68,7 @@ def load_types(folder=None):
 TYPES = load_types()
 TYPES_JS = json.dumps(TYPES).replace("</", "<\\/")  # the What list, inlined in the page script
 _cities, _cities_lock = None, threading.Lock()
-ENV_KEYS = ("SCRAPER_PORT", "SCRAPER_API_KEY", "SCRAPER_HEADLESS")
+ENV_KEYS = ("SCRAPER_PORT", "SCRAPER_API_KEY", "SCRAPER_HEADLESS", "SCRAPER_PASSWORD")
 MAX_BODY = 1 << 20
 LOCAL = r"(localhost|127\.0\.0\.1|\[::1\])"
 HOST_OK = re.compile(rf"^{LOCAL}(:\d{{1,5}})?$", re.I)
@@ -148,7 +150,7 @@ def env_value(v):
 
 
 def read_env():
-    """SCRAPER_PORT, SCRAPER_API_KEY and SCRAPER_HEADLESS: the environment wins, then the kit's .env (last line wins,
+    """SCRAPER_PORT, SCRAPER_API_KEY, SCRAPER_HEADLESS and SCRAPER_PASSWORD: the environment wins, then the kit's .env (last line wins,
     as in docker compose and scripts/scrape.py)."""
     found = {}
     try:
@@ -228,7 +230,8 @@ def docs_page(nonce):
            "padding: 4px 6px; border-bottom: 1px solid #8884; }} .m {{ font-weight: 600; }}</style></head><body>",
            f"<h1>{e(OPENAPI['info']['title'])} {e(VERSION)}</h1><p>{e(OPENAPI['info']['description'])}</p>",
            "<p><a href=\"/\">Web UI</a> · <a href=\"/api/openapi.json\">OpenAPI JSON</a> · "
-           "With SCRAPER_API_KEY set, send it as an <code>X-API-Key</code> header.</p>"]
+           "With SCRAPER_API_KEY set, send it as an <code>X-API-Key</code> header; with SCRAPER_PASSWORD set, "
+           "send it as an <code>X-Scraper-Pass</code> header or in the browser's password prompt.</p>"]
     for path, ops in OPENAPI["paths"].items():
         for method, op in ops.items():
             out.append(f"<h2><span class=\"m\">{e(method.upper())}</span> <code>{e(path)}</code></h2><p>{e(op['summary'])}</p>")
@@ -723,13 +726,13 @@ class Handler(BaseHTTPRequestHandler):
         if code >= 400:
             log(f"{self.command} {self.path.split('?')[0]!r} -> {code}")  # repr: no control characters in the log
 
-    def fail(self, code, message):
+    def fail(self, code, message, headers=()):
         if self.command != "GET":  # a refused POST or DELETE may leave its body unread on the socket
             self.close_connection = True
-        self.reply(code, {"code": code, "message": message})
+        self.reply(code, {"code": code, "message": message}, headers=headers)
 
     def guard(self):
-        """Host (DNS rebinding) and Origin (cross-site posts) checks, plus the optional key."""
+        """Host (DNS rebinding) and Origin (cross-site posts) checks, plus the optional password and key."""
         host = self.headers.get("Host", "")
         if not HOST_OK.match(host):
             self.close_connection = True
@@ -740,7 +743,24 @@ class Handler(BaseHTTPRequestHandler):
             self.close_connection = True
             self.fail(403, "requests from other websites are refused")
             return False
-        key, path = self.server.api_key, self.path.split("?")[0]
+        path = self.path.split("?")[0]
+        if self.server.password:
+            # SCRAPER_PASSWORD set: every request carries the password (X-Scraper-Pass header, or Basic
+            # auth whose password matches; a browser's WWW-Authenticate prompt fills in any user name).
+            given = (self.headers.get("X-Scraper-Pass") or "").encode("latin-1", "replace")
+            if not given:
+                raw = self.headers.get("Authorization", "")
+                if raw[:6].lower() == "basic ":
+                    try:
+                        given = base64.b64decode(raw[6:]).partition(b":")[2]
+                    except Exception:
+                        given = b""
+            if not (bool(given) and hmac.compare_digest(given, self.server.password.encode())):
+                self.close_connection = True
+                self.fail(401, "the engine's password is required",
+                          [("WWW-Authenticate", "Basic realm=\"gmskit-engine\"")])
+                return False
+        key = self.server.api_key
         if key and path not in ("/", "/api/docs", "/api/openapi.json") and not hmac.compare_digest(
                 self.headers.get("X-API-Key", "").encode("latin-1", "replace"), key.encode()):  # headers arrive as latin-1
             self.fail(401, "missing or wrong X-API-Key")
@@ -904,7 +924,7 @@ def in_container():
     return os.path.exists("/.dockerenv") or os.path.exists("/run/.containerenv")
 
 
-def make_servers(port, store, worker, api_key="", host="127.0.0.1"):
+def make_servers(port, store, worker, api_key="", password="", host="127.0.0.1"):
     """The server on host:port. On 127.0.0.1 also one on [::1]:port when this machine has IPv6
     loopback (Windows tries ::1 first for "localhost" and waits ~2 s before falling back)."""
     if port and port_taken(port):
@@ -916,7 +936,7 @@ def make_servers(port, store, worker, api_key="", host="127.0.0.1"):
         except OSError:
             pass
     for s in servers:
-        s.store, s.worker, s.api_key = store, worker, api_key
+        s.store, s.worker, s.api_key, s.password = store, worker, api_key, password
     return servers
 
 
@@ -949,7 +969,7 @@ def main():
     headless = env["SCRAPER_HEADLESS"].strip().lower() not in ("0", "false", "no", "off")
     worker = jobs.Worker(store, log, headless=headless)
     try:
-        servers = make_servers(port, store, worker, env["SCRAPER_API_KEY"], a.host)
+        servers = make_servers(port, store, worker, env["SCRAPER_API_KEY"], env["SCRAPER_PASSWORD"], a.host)
     except OSError as e:
         sys.exit(f"✗ Cannot listen on {a.host}:{port}: {e}")
     # Only now: an engine that cannot bind (another one runs on this data) must not touch its jobs.
@@ -971,7 +991,8 @@ def main():
     where = f"http://localhost:{port}" if a.host == "127.0.0.1" else \
         f"{a.host}:{port} in this container, published on the host's 127.0.0.1"
     log(f"engine {VERSION} on {where} (browser: {chrome or 'none found'}{'' if headless else ', as a window'}"
-        f"{', API key required' if env['SCRAPER_API_KEY'] else ''})")
+        f"{', API key required' if env['SCRAPER_API_KEY'] else ''}"
+        f"{', password gate on' if env['SCRAPER_PASSWORD'] else ''})")
     if not headless and browser.always_headless(chrome):
         log("SCRAPER_HEADLESS=0 is set, but the only browser is the downloaded headless shell, which cannot "
             "open a window: install Google Chrome (or Chromium, Edge, Brave) for window mode")

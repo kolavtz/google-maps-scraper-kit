@@ -42,7 +42,7 @@ for _stream in (sys.stdout, sys.stderr):
     except (AttributeError, ValueError):   # not a reconfigurable stream (pytest capture, a pipe wrapper)
         pass
 
-ENV_KEYS = ("SCRAPER_BASE_URL", "SCRAPER_PORT", "SCRAPER_API_KEY", "SCRAPER_NO_UPDATE_CHECK")
+ENV_KEYS = ("SCRAPER_BASE_URL", "SCRAPER_PORT", "SCRAPER_API_KEY", "SCRAPER_PASSWORD", "SCRAPER_NO_UPDATE_CHECK")
 
 
 def _env_value(v):
@@ -79,6 +79,7 @@ def load_env_file():
 load_env_file()
 BASE = (os.environ.get("SCRAPER_BASE_URL") or f"http://localhost:{os.environ.get('SCRAPER_PORT') or '8080'}").rstrip("/")
 KEY = os.environ.get("SCRAPER_API_KEY", "")
+PASS = os.environ.get("SCRAPER_PASSWORD", "")
 # The 8 lead fields: what you use to contact and qualify a lead.
 # Everything else (geo coordinates, IDs, hours, images, review blobs) is dropped by default.
 LEAD = ["title", "phone", "emails", "website", "category", "address", "review_rating", "review_count"]
@@ -123,6 +124,8 @@ def req(method, path, body=None):
     headers = {"Content-Type": "application/json", "User-Agent": UA}
     if KEY:
         headers["X-API-Key"] = KEY
+    if PASS:
+        headers["X-Scraper-Pass"] = PASS
     data = json.dumps(body).encode() if body is not None else None
     r = urllib.request.Request(BASE + path, data=data, headers=headers, method=method)
     with _API.open(r, timeout=60) as resp:

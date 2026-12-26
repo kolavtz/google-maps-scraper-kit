@@ -426,10 +426,11 @@ class Emails(unittest.TestCase):
 
 class Server(Fakes):
     key = ""
+    password = ""
 
     def setUp(self):
         super().setUp()
-        self.servers = serve.make_servers(0, self.store, self.worker, self.key)
+        self.servers = serve.make_servers(0, self.store, self.worker, self.key, self.password)
         self.port = self.servers[0].server_address[1]
         for s in self.servers:
             threading.Thread(target=s.serve_forever, daemon=True).start()
@@ -527,6 +528,30 @@ class ApiKey(Server):
         self.assertEqual(self.call("GET", "/api/v1/jobs", headers={"X-API-Key": "s3cret"})[0], 200)
         self.assertEqual(self.call("GET", "/")[0], 200)  # the page holds no data; it asks for the key
 
+class Gated(Server):
+    """SCRAPER_PASSWORD set: the engine's password on every request, by browser prompt,
+    Basic auth, or the X-Scraper-Pass header."""
+
+    password = "s3cret"
+
+    def test_gate(self):
+        code, body, r = self.call("GET", "/api/v1/jobs")
+        self.assertEqual(code, 401)
+        self.assertEqual(r.getheader("WWW-Authenticate"), 'Basic realm="gmskit-engine"')
+        self.assertIn("password", json.loads(body)["message"])
+        # wrong password: prompt again
+        import base64
+        wrong = "Basic " + base64.b64encode(b"anything:wrong").decode()
+        self.assertEqual(self.call("GET", "/api/v1/jobs", headers={"Authorization": wrong})[0], 401)
+        # browser prompt: any user name, the right password
+        right = "Basic " + base64.b64encode(b"whatever:s3cret").decode()
+        self.assertEqual(self.call("GET", "/api/v1/jobs", headers={"Authorization": right})[0], 200)
+        # plain clients: the header
+        self.assertEqual(self.call("POST", "/api/v1/jobs", GOOD, {"X-Scraper-Pass": "s3cret"})[0], 201)
+        self.assertEqual(self.call("GET", "/")[0], 401)  # the page is gated too
+        self.assertEqual(self.call("GET", "/api/docs")[0], 401)
+        self.assertEqual(self.call("GET", "/api/openapi.json")[0], 401)
+        self.assertEqual(self.call("GET", "/api/docs", headers={"X-Scraper-Pass": "s3cret"})[0], 200)
 
 class Bind(Fakes):
     """--host 0.0.0.0 is for the Docker image; elsewhere the engine keeps to loopback."""
