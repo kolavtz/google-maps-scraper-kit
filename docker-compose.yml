@@ -25,6 +25,24 @@ services:
       # (engine/jobs.py import_kit1). On a new install this volume is empty.
       - gmaps_data:/kit/.engine/kit1:ro
 
+  # Gateway: Supabase Auth in front of the local engine.
+  # Builds from the gateway/ directory; requires SUPABASE_* env vars.
+  gateway:
+    build: ./gateway
+    restart: unless-stopped
+    depends_on: [google-maps-scraper]
+    environment:
+      SUPABASE_URL: ${SUPABASE_URL}
+      SUPABASE_PUBLISHABLE_KEY: ${SUPABASE_PUBLISHABLE_KEY}
+      SUPABASE_SECRET_KEY: ${SUPABASE_SECRET_KEY}
+      SUPABASE_JWKS_URL: ${SUPABASE_JWKS_URL}
+      GATEWAY_ENGINE_URL: http://google-maps-scraper:8080
+      GATEWAY_PORT: ${GATEWAY_PORT:-8090}
+    ports:
+      - "${GATEWAY_PORT:-8090}:8090"
+    volumes:
+      - .env:/kit/.env:ro  # read-only so secrets aren't persisted
+
   # Kit 1.x ran a web front (nginx) under this name, which holds the port. Zero copies here makes
   # `docker compose up -d` remove it on the update from 1.x; nothing is downloaded or started.
   ui:

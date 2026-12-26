@@ -1,0 +1,56 @@
+# Render.com optimized Dockerfile for combined Engine + Gateway
+# Engine runs on 127.0.0.1:8080 (internal, security boundary)
+# Gateway runs on 0.0.0.0:$GA_PORT and proxies to the engine
+# Supabase Auth handles login; operator keys managed via manage.py
+
+FROM python:3.12-slim
+
+# === Install system dependencies ===
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends \
+    chromium \
+    build-essential \
+    && rm -rf /var/lib/apt/lists/*
+
+# === Create non-root user ===
+RUN useradd --create-home --uid 10001 gmskit
+
+WORKDIR /kit
+
+# === Copy engine files ===
+COPY engine/ engine/
+
+# === Copy gateway files ===
+COPY gateway/ gateway/
+
+# === Install Python dependencies ===
+# Engine: stdlib only (chromium included in base image via apt)
+# Gateway: fastapi, uvicorn, httpx, PyJWT[crypto]
+RUN pip install --no-cache-dir -r gateway/requirements.txt
+
+# === Engine data dir (jobs + results), owned by the non-root user ===
+RUN mkdir -p .engine/data && chown -R gmskit:gmskit .engine
+
+USER gmskit
+
+# === Environment ===
+ENV PYTHONUNBUFFERED=1
+ENV CHROME=/usr/bin/chromium
+# Render assigns $PORT (the public port). Fallbacks keep local runs sane:
+#   engine  -> 127.0.0.1:8080 (internal only, never exposed)
+#   gateway -> 0.0.0.0:${PORT:-8090} (the single public entry point)
+# SCRAPER_PORT is set so the gateway's default engine URL (http://127.0.0.1:$SCRAPER_PORT)
+# matches the engine port below.
+ENV SCRAPER_PORT=8080
+
+# Render health checks and logs want the public port on 0.0.0.0
+EXPOSE 8090
+
+# === Start script: launch both engine and gateway ===
+# Engine: binds 127.0.0.1:8080 (loopback-only since the gateway is the sole
+# public entry point and proxies to it internally).
+# Gateway: verifies Supabase JWTs, proxies /api/* to the engine.
+CMD ["bash", "-c", \
+  "python engine/serve.py --port 8080 & \
+  uvicorn --factory gateway.serve:app_factory --host 0.0.0.0 --port ${PORT:-8090} & \
+  wait"]
