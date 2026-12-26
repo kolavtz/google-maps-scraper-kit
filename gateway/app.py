@@ -13,7 +13,7 @@ from pathlib import Path
 import httpx
 import jwt as pyjwt
 from fastapi import FastAPI, Header, HTTPException, Request
-from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.responses import HTMLResponse
 from starlette.responses import Response
 
 from .config import Config
@@ -22,13 +22,18 @@ from .proxy import EngineProxy
 
 _STATIC = Path(__file__).resolve().parent / "static"
 
-# The engine's exact API surface (engine/serve.py JOB_PATH + cities endpoint).
-_JOB_ID = r"[0-9a-f-]{36}"
-_JOB = r"/api/v1/jobs/(?P<job_id>" + _JOB_ID + r")"
+# The engine's exact API surface (engine/serve.py: do_GET/do_POST/do_DELETE).
+# FastAPI {job_id} placeholders — the engine re-validates the UUID itself, so a
+# malformed id forwards and comes back as the engine's own 404.
 API_ROUTES = {
-    "GET": [r"/api/v1/jobs", r"/api/v1/cities", _JOB + r"(?P<dl>/download)?"],
-    "POST": [r"/api/v1/jobs"],
-    "DELETE": [_JOB],
+    "GET": [
+        "/api/v1/jobs",
+        "/api/v1/cities",
+        "/api/v1/jobs/{job_id}",
+        "/api/v1/jobs/{job_id}/download",
+    ],
+    "POST": ["/api/v1/jobs"],
+    "DELETE": ["/api/v1/jobs/{job_id}"],
 }
 
 
@@ -99,7 +104,7 @@ def create_app(config: Config | None = None) -> FastAPI:
 
     for method, patterns in API_ROUTES.items():
         for pattern in patterns:
-            app.api_route(pattern, methods=[method], endpoint=engine_handler)
+            app.add_api_route(pattern, engine_handler, methods=[method])
 
     return app
 

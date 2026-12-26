@@ -6,7 +6,6 @@ The engine is an in-process httpx mock; no real engine or network is needed.
 from __future__ import annotations
 
 import json
-import re
 
 import httpx
 import pytest

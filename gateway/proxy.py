@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import httpx
 from fastapi import Request
-from starlette.datastructures import Headers
 from starlette.responses import JSONResponse, Response
 
 # Hop-by-hop and request-identity headers must not leak into the engine call.
@@ -37,7 +36,7 @@ class EngineProxy:
             if lower in _STRIP:
                 continue
             # content-length is recomputed by httpx from the body it sends.
-            if lower in ("content-length", "content-type"):
+            if lower == "content-length":
                 continue
             out[key] = value
         if api_key:
