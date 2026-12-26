@@ -82,6 +82,7 @@ async function showSession(session) {
 // the token never reaches the gateway — Supabase owns it.
 const params = new URLSearchParams(location.search);
 const linkType = params.get("type");
+let skipSignInForm = false;
 if (linkType) {
   const go2 = document.getElementById("go2");
   const { data, error } = await supabase.auth.recoverSession();
@@ -119,34 +120,36 @@ if (linkType) {
         status.textContent = "Password set — sign in with it below.";
       }
     });
-    return; // the sign-in form below does not apply
+    skipSignInForm = true; // the sign-in form is hidden behind the new-password form
   }
 }
 
 // --- Sign-in ----------------------------------------------------------------
-// If a session is already present in this tab, skip the form.
-const initial = await supabase.auth.getSession();
-if (initial.data.session) {
-  await showSession(initial.data.session);
-}
-
-document.getElementById("login").addEventListener("submit", async (event) => {
-  event.preventDefault();
-  go.disabled = true;
-  status.textContent = "Signing in…";
-  const { data, error } = await supabase.auth.signInWithPassword({
-    email: document.getElementById("email").value.trim(),
-    password: document.getElementById("password").value,
-  });
-  go.disabled = false;
-  if (error) {
-    status.className = "err";
-    status.textContent = error.message;
-  } else {
-    status.className = "";
-    await showSession(data.session);
+if (!skipSignInForm) {
+  // If a session is already present in this tab, skip the form.
+  const initial = await supabase.auth.getSession();
+  if (initial.data.session) {
+    await showSession(initial.data.session);
   }
-});
+
+  document.getElementById("login").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    go.disabled = true;
+    status.textContent = "Signing in…";
+    const { data, error } = await supabase.auth.signInWithPassword({
+      email: document.getElementById("email").value.trim(),
+      password: document.getElementById("password").value,
+    });
+    go.disabled = false;
+    if (error) {
+      status.className = "err";
+      status.textContent = error.message;
+    } else {
+      status.className = "";
+      await showSession(data.session);
+    }
+  });
+}
 </script>
 </body>
 </html>
