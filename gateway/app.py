@@ -73,6 +73,24 @@ def create_app(config: Config | None = None) -> FastAPI:
     def login_page() -> str:
         return _page("index.html", cfg)
 
+    @app.get("/app", response_class=HTMLResponse)
+    async def app_page(request: Request) -> str:
+        """The engine's own web UI, served through the gateway.
+
+        The page itself needs no Bearer token: after sign-in the operator's
+        token is kept in sessionStorage, and the injected bootstrap script
+        (below) attaches it to every /api/* call the page makes. An
+        unauthenticated visitor gets a 401 from the API and is bounced back
+        to / — so the operator UI is reachable only by a signed-in operator.
+        """
+        try:
+            html = await request.app.state.proxy.fetch_html("/", cfg.engine_api_key)
+        except httpx.HTTPError as exc:
+            raise HTTPException(
+                status_code=502, detail=f"engine unreachable: {type(exc).__name__}"
+            ) from exc
+        return _inject_bootstrap(html)
+
     @app.get("/forgot-password", response_class=HTMLResponse)
     def forgot_password_page() -> str:
         return _page("forgot-password.html", cfg)
@@ -109,7 +127,60 @@ def create_app(config: Config | None = None) -> FastAPI:
     return app
 
 
+def _inject_bootstrap(html: str) -> str:
+    """Place the bootstrap script just inside <head> so it is declared before
+    the page's own scripts execute; fall back to before </head> or at the top."""
+    marker = "</head>"
+    idx = html.rfind(marker)
+    if idx != -1:
+        return html[:idx] + _APP_BOOTSTRAP + html[idx:]
+    idx = html.rfind("<head>")
+    if idx != -1:
+        return html[: idx + 6] + _APP_BOOTSTRAP + html[idx + 6:]
+    return _APP_BOOTSTRAP + html
+
+
 def _bearer(authorization: str | None) -> str:
     if not authorization or not authorization.startswith("Bearer "):
         raise HTTPException(status_code=401, detail="missing Bearer token")
     return authorization.split(" ", 1)[1].strip()
+
+
+# Injected at the top of the engine UI when it is served through the gateway
+# (/app). Wraps fetch so every /api/* call the engine page makes carries the
+# Supabase Bearer token; a 401 (expired/revoked token) bounces back to sign-in.
+# The engine page's own Content-Security-Policy (nonce-only script-src) is not
+# forwarded by the proxy, so this un-nonce script runs.
+_APP_BOOTSTRAP = """<script>
+(function () {
+  var t = '';
+  try { t = sessionStorage.getItem('gmskit-token') || ''; } catch (e) {}
+  var orig = window.fetch;
+  window.fetch = function (input, init) {
+    var url = typeof input === 'string' ? input : ((input && input.url) || '');
+    if (t && url.indexOf('/api/') === 0) {
+      init = init || {};
+      var h = new Headers(init.headers || {});
+      h.set('Authorization', 'Bearer ' + t);
+      init.headers = h;
+      return orig.call(window, input, init).then(function (res) {
+        if (res.status === 401) {
+          try { sessionStorage.removeItem('gmskit-token'); } catch (e) {}
+          location.replace('/');
+        }
+        return res;
+      });
+    }
+    return orig.call(window, input, init);
+  };
+  var out = document.createElement('a');
+  out.textContent = 'Sign out';
+  out.href = '/';
+  out.style.cssText = 'position:fixed;top:.75rem;right:.75rem;z-index:99;background:#334155;color:#e2e8f0;'
+    + 'padding:.35rem .8rem;border-radius:8px;font-size:.8rem;text-decoration:none';
+  out.addEventListener('click', function () {
+    try { sessionStorage.removeItem('gmskit-token'); } catch (e) {}
+  });
+  document.addEventListener('DOMContentLoaded', function () { document.body.appendChild(out); });
+})();
+</script>"""

@@ -79,5 +79,12 @@ class EngineProxy:
         # see the same messages the scripts get.
         return response
 
+    async def fetch_html(self, path: str, api_key: str | None) -> str:
+        """Fetch an engine page as text (used to serve the engine's own UI)."""
+        headers = {"X-API-Key": api_key} if api_key else {}
+        upstream = await self._client.get(path, headers=headers)
+        upstream.raise_for_status()
+        return upstream.text
+
     async def aclose(self) -> None:
         await self._client.aclose()

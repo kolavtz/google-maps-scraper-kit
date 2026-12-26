@@ -69,19 +69,12 @@ async function showSession(session) {
     status.textContent = `Signed in, but the gateway rejected the token (${response.status}). Contact an operator.`;
     return;
   }
-  document.getElementById("login").style.display = "none";
+  // Hand the token to the engine UI, which serves the app at /app. Its
+  // bootstrap script reads it back and attaches it to every /api/* call.
+  try { sessionStorage.setItem("gmskit-token", session.access_token); } catch (e) {}
   status.className = "ok";
-  status.innerHTML = `Signed in as <b>${user.email}</b>. The dashboard will appear here once API proxying is enabled.`;
-  const out = document.createElement("button");
-  out.textContent = "Sign out";
-  out.style.background = "#334155";
-  out.style.color = "#e2e8f0";
-  out.style.marginTop = "0.75rem";
-  out.addEventListener("click", async () => {
-    await supabase.auth.signOut();
-    location.replace("/");
-  });
-  status.appendChild(out);
+  status.textContent = "Signed in — opening the app…";
+  location.replace("/app");
 }
 
 // --- Recovery / confirmation links (from Supabase emails) -------------------

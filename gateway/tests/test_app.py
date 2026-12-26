@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 
@@ -47,3 +48,45 @@ def test_whoami_accepts_valid_token(client, make_token):
         "user_id": "11111111-2222-3333-4444-555555555555",
         "email": "op@example.com",
     }
+
+
+class FakeEngine:
+    """Stands in for the local engine on the /app route (no real engine here)."""
+
+    async def fetch_html(self, path, api_key):
+        return "<html><head><title>kit</title></head><body></body></html>"
+
+    async def aclose(self):
+        return None
+
+
+class BrokenEngine(FakeEngine):
+    async def fetch_html(self, path, api_key):
+        raise httpx.ConnectError("refused")
+
+
+def test_app_serves_engine_ui_with_bootstrap(client, monkeypatch):
+    monkeypatch.setattr(client.app.state, "proxy", FakeEngine())
+    response = client.get("/app")
+    assert response.status_code == 200
+    assert "gmskit-token" in response.text  # the bootstrap script is present
+    assert "Sign out" in response.text
+    assert response.text.index("gmskit-token") < response.text.index("</head>")
+
+
+def test_app_returns_502_when_engine_down(client, monkeypatch):
+    monkeypatch.setattr(client.app.state, "proxy", BrokenEngine())
+    response = client.get("/app")
+    assert response.status_code == 502
+
+
+def test_inject_bootstrap_placement():
+    html = "<html><head><title>x</title></head><body></body></html>"
+    out = app_module._inject_bootstrap(html)
+    assert out.index("</head>") > out.index("<script>") > out.index("<head>")
+    # no </head>: fall back to just after <head>
+    out2 = app_module._inject_bootstrap("<html><head><title>x</title>")
+    assert out2.index("<script>") > out2.index("<head>")
+    # no head at all: prepend
+    out3 = app_module._inject_bootstrap("plain text")
+    assert out3.startswith("<script>")
